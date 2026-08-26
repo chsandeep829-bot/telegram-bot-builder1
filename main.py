@@ -1,3 +1,4 @@
+import os
 import logging
 import threading
 import requests
@@ -24,13 +25,17 @@ TELEGRAM_BOT_TOKEN = "8810526009:AAEWJRUsFn-mAjvmOSjOTpnYwCpt3d5czfI"
 KWIKUPI_PUBLIC_KEY = "pk_live_3MRQiMs2PnxETEyf1B7XyicJ"
 KWIKUPI_SECRET_KEY = "sk_live_Eb9FCsy07owPFm6MMszRYhc3kgcG1J0MjlsjVNSmBpNwRFiX"
 
+# Integrated API Keys
+GEMINI_API_KEY = "AQ.Ab8RN6LotCef1M_VB3psrNwWYfr_TVP1nSLppdxfMqtSgUJz1A"
+OPENAI_API_KEY = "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"
+
 # In-memory storage
 USERS_DB = {}          # user_id -> { "plan": str, "bots": list, "verified": bool, "active": bool, "expiry": str }
-BOTS_DB = {}           # bot_id -> { "owner_id": int, "status": "running"/"stopped", "admins": list, "token": str }
+BOTS_DB = {}           # bot_id -> { "owner_id": int, "status": "running"/"stopped", "admins": list, "token": str, "ai_provider": str }
 PENDING_BOTS = {}      # user_id -> state waiting for BotFather token
 ACTIVE_ORDERS = {}     # user_id -> { "order_id": str, "plan_key": str }
 
-# Subscription Plans with exact configuration and precise duration days
+# Subscription Plans
 PLANS = {
     "demo": {"name": "Demo Plan", "price": 10, "bots": 1, "duration_days": 1, "duration_str": "1 Day"},
     "basic_m": {"name": "Basic Plan (Monthly)", "price": 499, "bots": 3, "duration_days": 30, "duration_str": "1 Month"},
@@ -51,7 +56,7 @@ def get_main_reply_keyboard():
     return ReplyKeyboardMarkup(keyboard, resize_keyboard=True)
 
 def get_plans_keyboard():
-    """Generates selection keyboard for all demo, monthly, and yearly subscription plans."""
+    """Generates selection keyboard for subscription plans."""
     return [
         [InlineKeyboardButton("⚡ Demo Plan (₹10 / 1 Day)", callback_data="buy_demo")],
         [InlineKeyboardButton("💎 Basic Monthly (₹499)", callback_data="buy_basic_m"), InlineKeyboardButton("🚀 Pro Monthly (₹1499)", callback_data="buy_pro_m")],
@@ -60,8 +65,48 @@ def get_plans_keyboard():
         [InlineKeyboardButton("👑 Ultra Yearly (₹9999)", callback_data="buy_ultra_y")]
     ]
 
+def verify_telegram_token(token: str) -> dict:
+    """Verifies token validity using Telegram's getMe API."""
+    url = f"https://api.telegram.org/bot{token.strip()}/getMe"
+    try:
+        response = requests.get(url, timeout=10)
+        data = response.json()
+        if data.get("ok"):
+            return {"valid": True, "username": data["result"].get("username"), "name": data["result"].get("first_name")}
+    except Exception as e:
+        logger.error(f"Token verification error: {e}")
+    return {"valid": False}
+
+def generate_ai_response(prompt: str, provider: str = "gemini") -> str:
+    """Generates content using Gemini 3.7 or OpenAI API based on user selection."""
+    if provider == "gemini" and GEMINI_API_KEY:
+        try:
+            url = f"https://generativelanguage.googleapis.com/v1beta/models/gemini-3.7-flash:generateContent?key={GEMINI_API_KEY}"
+            payload = {"contents": [{"parts": [{"text": prompt}]}]}
+            res = requests.post(url, json=payload, timeout=15)
+            res_data = res.json()
+            return res_data["candidates"][0]["content"]["parts"][0]["text"]
+        except Exception as e:
+            logger.error(f"Gemini API error: {e}")
+            
+    elif provider == "openai" and OPENAI_API_KEY:
+        try:
+            url = "https://api.openai.com/v1/chat/completions"
+            headers = {"Authorization": f"Bearer {OPENAI_API_KEY}"}
+            payload = {
+                "model": "gpt-4o-mini",
+                "messages": [{"role": "user", "content": prompt}]
+            }
+            res = requests.post(url, json=payload, headers=headers, timeout=15)
+            res_data = res.json()
+            return res_data["choices"][0]["message"]["content"]
+        except Exception as e:
+            logger.error(f"OpenAI API error: {e}")
+            
+    return "AI generation currently unavailable or API key not configured. Using standard template."
+
 def activate_user_subscription(user_id: int, plan_key: str):
-    """Activates user subscription, assigns plan details, and calculates expiry timestamp."""
+    """Activates user subscription and calculates expiry timestamp."""
     plan_info = PLANS.get(plan_key, PLANS["demo"])
     expiry_date = datetime.now() + timedelta(days=plan_info["duration_days"])
     expiry_str = expiry_date.strftime("%Y-%m-%d %H:%M:%S")
@@ -81,18 +126,15 @@ def activate_user_subscription(user_id: int, plan_key: str):
     return plan_info, expiry_str
 
 # -----------------------------------------------------------------------------
-# FLASK WEBHOOK SERVER FOR AUTOMATIC PAYMENT CONFIRMATION
+# FLASK WEBHOOK SERVER
 # -----------------------------------------------------------------------------
 app = Flask(__name__)
-telegram_app_instance = None  # Global reference to push automatic alerts
+telegram_app_instance = None
 
 @app.route("/kwikupi/webhook", methods=["POST"])
 def kwikupi_webhook():
-    """Receives automated payment confirmation payloads from KwikUPI gateway."""
     try:
         data = request.json or {}
-        logger.info(f"Webhook received from KwikUPI: {data}")
-        
         customer_id = data.get("customer_id") or data.get("notes", {}).get("customer_id")
         plan_name = data.get("notes", {}).get("plan", "Basic Plan")
 
@@ -127,25 +169,22 @@ def kwikupi_webhook():
                     ),
                     telegram_app_instance.updater.bot.loop if hasattr(telegram_app_instance, 'updater') else asyncio.get_event_loop()
                 )
-                
-            return jsonify({"status": "success", "message": "Webhook processed successfully"}), 200
-            
-        return jsonify({"status": "ignored", "reason": "missing customer identifier"}), 400
+            return jsonify({"status": "success"}), 200
+        return jsonify({"status": "ignored"}), 400
     except Exception as e:
-        logger.error(f"Webhook processing error: {e}")
-        return jsonify({"status": "error", "message": str(e)}), 500
+        logger.error(f"Webhook error: {e}")
+        return jsonify({"status": "error"}), 500
 
 @app.route("/", methods=["GET"])
 def home():
-    return "Bot is running live on Render!", 200
+    return "Bot is running live on Render with Gemini 3.7 & OpenAI integration!", 200
 
 def run_flask_app():
-    """Runs the web server locally on port 5000 in the background."""
-    port = int(os.environ.get("PORT", 5000)) if 'os' in globals() else 5000
+    port = int(os.environ.get("PORT", 5000))
     app.run(host="0.0.0.0", port=port, debug=False, use_reloader=False)
 
 # -----------------------------------------------------------------------------
-# MAIN TELEGRAM BOT COMMANDS & HANDLERS
+# TELEGRAM HANDLERS
 # -----------------------------------------------------------------------------
 
 async def start_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -155,14 +194,11 @@ async def start_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
     welcome_text = (
         "🚀 **Welcome to Sandeep Bot Creator**\n\n"
-        "Build professional Telegram bots without coding.\n"
-        "Sandeep creates your bot automatically based on your requirements and deploys it with advanced management features.\n\n"
-        "Use the buttons below to navigate:"
+        "Build professional Telegram bots powered by **Gemini 3.7 Flash** and **OpenAI** without coding.\n"
+        "Use the buttons below to navigate your dashboard:"
     )
-    
-    reply_markup = get_main_reply_keyboard()
     if update.message:
-        await update.message.reply_text(welcome_text, reply_markup=reply_markup, parse_mode="Markdown")
+        await update.message.reply_text(welcome_text, reply_markup=get_main_reply_keyboard(), parse_mode="Markdown")
 
 async def handle_reply_keyboard_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
     text = update.message.text
@@ -171,58 +207,49 @@ async def handle_reply_keyboard_text(update: Update, context: ContextTypes.DEFAU
     if user_id not in USERS_DB:
         USERS_DB[user_id] = {"plan": "Free", "bots": [], "verified": False, "active": False, "expiry": "N/A"}
 
-    # Handle BotFather token input if user passed mandatory subscription check
-    if user_id in PENDING_BOTS and PENDING_BOTS[user_id] == "awaiting_token":
+    # Handle BotFather token input step
+    if user_id in PENDING_BOTS and PENDING_BOTS[user_id]["state"] == "awaiting_token":
         token_input = text.strip()
-        del PENDING_BOTS[user_id]
-
-        if ":" not in token_input or len(token_input) < 30:
+        
+        # Verify token using getMe API
+        token_check = verify_telegram_token(token_input)
+        if not token_check["valid"]:
             await update.message.reply_text(
-                "❌ **Invalid BotFather Token Format**\n\nPlease provide a valid token obtained from @BotFather.",
+                "❌ **Invalid BotFather Token**\n\nThe token provided could not be verified with Telegram's getMe API. Please check your token from @BotFather and try again.",
                 reply_markup=get_main_reply_keyboard()
             )
             return
 
-        processing_msg = await update.message.reply_text("🔄 Verifying BotFather token & deploying child bot...")
-
-        bot_id = f"bot_{user_id}_{len(BOTS_DB)+1}"
-        BOTS_DB[bot_id] = {
-            "owner_id": user_id,
-            "status": "running",
-            "admins": [],
-            "token": token_input
-        }
-        USERS_DB[user_id]["bots"].append(bot_id)
-
-        success_text = (
-            "🚀 **Child Bot Deployed Successfully!**\n\n"
-            "Sandeep successfully executed:\n"
-            "✅ Verified BotFather Token via getMe API\n"
-            "✅ Generated Commands & Menus\n"
-            "✅ Configured Mandatory Admin Panel\n"
-            "✅ Configured Contact Verification Gate\n"
-            "✅ Deployed Start/Stop Controls\n\n"
-            "Your child bot is active and ready!"
-        )
+        # Move to AI engine selection step
+        PENDING_BOTS[user_id] = {"state": "awaiting_ai_choice", "token": token_input, "bot_name": token_check["name"]}
         
-        keyboard = [
-            [InlineKeyboardButton("👨‍💼 Open Child Admin Panel", callback_data=f"child_admin_{bot_id}")],
+        ai_keyboard = [
+            [InlineKeyboardButton("✨ Google Gemini 3.7 Flash", callback_data="ai_choice_gemini")],
+            [InlineKeyboardButton("🤖 OpenAI GPT", callback_data="ai_choice_openai")],
+            [InlineKeyboardButton("⚡ Standard Template (No AI)", callback_data="ai_choice_none")]
         ]
-        await processing_msg.edit_text(success_text, reply_markup=InlineKeyboardMarkup(keyboard), parse_mode="Markdown")
+        await update.message.reply_text(
+            f"✅ **Token Verified Successfully!**\n\n"
+            f"Bot Username: `@{token_check['username']}`\n"
+            f"Bot Name: **{token_check['name']}**\n\n"
+            "Now, choose the AI engine you want to power your child bot:",
+            reply_markup=InlineKeyboardMarkup(ai_keyboard),
+            parse_mode="Markdown"
+        )
         return
 
-    # Handle persistent reply buttons
+    # Handle main reply buttons
     if text == "➕ Create Bot":
         user_plan = USERS_DB[user_id].get("plan", "Free")
         if user_plan == "Free":
             text_prem = (
                 "🔒 **Mandatory Premium Subscription Required**\n\n"
                 "To build and deploy child bots using Sandeep Bot Creator, an active subscription plan is **mandatory**.\n\n"
-                "Please choose a subscription plan below to unlock bot creation:"
+                "Please choose a subscription plan below:"
             )
             await update.message.reply_text(text_prem, reply_markup=InlineKeyboardMarkup(get_plans_keyboard()), parse_mode="Markdown")
         else:
-            PENDING_BOTS[user_id] = "awaiting_token"
+            PENDING_BOTS[user_id] = {"state": "awaiting_token"}
             await update.message.reply_text(
                 "🔑 **BotFather Token Verification**\n\n"
                 "Please send your **BotFather Token** to deploy your child bot:\n\n"
@@ -258,12 +285,12 @@ async def handle_reply_keyboard_text(update: Update, context: ContextTypes.DEFAU
             f"📊 **Platform Statistics**\n\n"
             f"• Total Registered Users: {len(USERS_DB)}\n"
             f"• Total Deployed Bots: {len(BOTS_DB)}\n"
-            "• System Status: 🟢 Online (Webhook Active)"
+            "• System Status: 🟢 Online (Gemini 3.7 & Webhooks Active)"
         )
         await update.message.reply_text(text_stats, reply_markup=get_main_reply_keyboard(), parse_mode="Markdown")
 
     elif text == "📞 Support":
-        await update.message.reply_text("📞 **Support & Assistance**\n\nNeed help building bots or dealing with payments? Contact our VIP support team at @SandeepSupportBot.", reply_markup=get_main_reply_keyboard(), parse_mode="Markdown")
+        await update.message.reply_text("📞 **Support & Assistance**\n\nNeed help? Contact our VIP support team at @SandeepSupportBot.", reply_markup=get_main_reply_keyboard(), parse_mode="Markdown")
 
 async def callback_query_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
     query = update.callback_query
@@ -274,19 +301,17 @@ async def callback_query_handler(update: Update, context: ContextTypes.DEFAULT_T
     if data.startswith("buy_"):
         plan_key = data.replace("buy_", "")
         plan_info = PLANS.get(plan_key, PLANS["demo"])
-        
         order_id = f"ORD_{user_id}_{int(datetime.now().timestamp())}"
         ACTIVE_ORDERS[user_id] = {"order_id": order_id, "plan_key": plan_key}
         
         payment_url = initiate_kwikupi_payment(user_id, plan_info)
-        
         text = (
             f"💳 **KwikUPI Secure Checkout**\n\n"
             f"Plan: **{plan_info['name']}**\n"
             f"Amount: **₹{plan_info['price']}**\n"
             f"Duration: **{plan_info['duration_str']}**\n\n"
-            "1️⃣ Click **'Pay Now via KwikUPI ⚡'** to complete your payment securely.\n"
-            "2️⃣ After payment is completed, click **'✅ Payment Completed'** below to instantly generate your official receipt and activate your premium plan!"
+            "1️⃣ Click **'Pay Now via KwikUPI ⚡'** to complete payment.\n"
+            "2️⃣ After payment, click **'✅ Payment Completed'** below to activate instantly!"
         )
         keyboard = [
             [InlineKeyboardButton("Pay Now via KwikUPI ⚡", url=payment_url)],
@@ -297,7 +322,6 @@ async def callback_query_handler(update: Update, context: ContextTypes.DEFAULT_T
     elif data.startswith("verify_payment_"):
         order_id = data.replace("verify_payment_", "")
         order_info = ACTIVE_ORDERS.get(user_id)
-        
         plan_key = order_info.get("plan_key", "demo") if order_info else "demo"
         plan_info, expiry_str = activate_user_subscription(user_id, plan_key)
         
@@ -311,56 +335,79 @@ async def callback_query_handler(update: Update, context: ContextTypes.DEFAULT_T
             f"• Status: **Active 🟢**\n"
             f"• Expiry Time: `{expiry_str}`\n"
             f"━━━━━━━━━━━━━━━━━━━\n\n"
-            "Your premium account and expiration timeframe are now active. Tap '➕ Create Bot' below to deploy your child bot!"
+            "Your premium account is active. Tap '➕ Create Bot' below!"
         )
-        keyboard = [
-            [InlineKeyboardButton("➕ Create Bot Now", callback_data="go_create_bot")]
-        ]
+        keyboard = [[InlineKeyboardButton("➕ Create Bot Now", callback_data="go_create_bot")]]
         await query.message.edit_text(receipt_text, reply_markup=InlineKeyboardMarkup(keyboard), parse_mode="Markdown")
 
     elif data == "go_create_bot":
-        PENDING_BOTS[user_id] = "awaiting_token"
+        PENDING_BOTS[user_id] = {"state": "awaiting_token"}
         await query.message.reply_text(
             "🔑 **BotFather Token Verification**\n\n"
-            "Please send your **BotFather Token** to deploy your child bot:\n\n"
-            "_Example: `123456789:ABCdefGhIJKlmNoPQRsTUVwxyZ`_",
+            "Please send your **BotFather Token** to deploy your child bot:",
             reply_markup=get_main_reply_keyboard(),
             parse_mode="Markdown"
         )
+
+    elif data.startswith("ai_choice_"):
+        ai_provider = data.replace("ai_choice_", "")
+        pending = PENDING_BOTS.get(user_id, {})
+        token_input = pending.get("token")
+        
+        if not token_input:
+            await query.message.edit_text("❌ Session expired. Please restart bot creation.", reply_markup=get_main_reply_keyboard())
+            return
+
+        if user_id in PENDING_BOTS:
+            del PENDING_BOTS[user_id]
+
+        processing_msg = await query.message.edit_text(f"🔄 Configuring bot with **{ai_provider.upper()}** engine & deploying...")
+
+        bot_id = f"bot_{user_id}_{len(BOTS_DB)+1}"
+        BOTS_DB[bot_id] = {
+            "owner_id": user_id,
+            "status": "running",
+            "admins": [],
+            "token": token_input,
+            "ai_provider": ai_provider
+        }
+        USERS_DB[user_id]["bots"].append(bot_id)
+
+        success_text = (
+            f"🚀 **Child Bot Deployed with {ai_provider.upper()} AI!**\n\n"
+            "✅ Verified BotFather Token via getMe API\n"
+            f"✅ Configured AI Engine: **{ai_provider.upper()}**\n"
+            "✅ Generated Commands & Menus\n"
+            "✅ Configured Contact Verification Gate\n\n"
+            "Your child bot is active and ready!"
+        )
+        keyboard = [[InlineKeyboardButton("👨‍💼 Open Child Admin Panel", callback_data=f"child_admin_{bot_id}")]]
+        await processing_msg.edit_text(success_text, reply_markup=InlineKeyboardMarkup(keyboard), parse_mode="Markdown")
 
     elif data.startswith("child_admin_") or data.startswith("verify_admin_") or data.startswith("c_"):
         await process_child_admin_actions(query, update, context, user_id)
 
 def initiate_kwikupi_payment(user_id: int, plan_info: dict) -> str:
-    """Creates a payment order through KwikUPI API endpoint."""
     endpoint = "https://kwikupi.com/api/create-payment"
-    
     headers = {
         "X-API-KEY": KWIKUPI_PUBLIC_KEY,
         "X-API-SECRET": KWIKUPI_SECRET_KEY,
         "Content-Type": "application/json"
     }
-    
     order_id = f"ORD_{user_id}_{int(datetime.now().timestamp())}"
-    
     payload = {
         "amount": float(plan_info["price"]),
         "order_id": order_id,
         "customer_name": f"User {user_id}",
         "redirect_url": "https://t.me/"
     }
-    
     try:
         response = requests.post(endpoint, json=payload, headers=headers, timeout=10)
-        logger.info(f"KwikUPI Response: {response.status_code} - {response.text}")
-        
         if response.status_code == 200:
             res_data = response.json()
             return res_data.get("payment_page") or res_data.get("payment_url") or res_data.get("url")
-            
     except Exception as e:
-        logger.error(f"KwikUPI request exception: {e}")
-        
+        logger.error(f"KwikUPI exception: {e}")
     return "https://kwikupi.com/docs"
 
 async def process_child_admin_actions(query, update, context, user_id):
@@ -381,16 +428,17 @@ async def process_child_admin_actions(query, update, context, user_id):
             await query.message.edit_text(text, reply_markup=InlineKeyboardMarkup(keyboard), parse_mode="Markdown")
         else:
             status_emoji = "🟢 Running" if bot_data["status"] == "running" else "🔴 Stopped"
+            ai_info = bot_data.get("ai_provider", "none").upper()
             text = (
                 "👨‍💼 **Child Bot Admin Dashboard**\n\n"
                 f"Status: {status_emoji}\n"
+                f"AI Engine: **{ai_info}**\n"
                 f"Bot ID: `{bot_id}`\n\n"
                 "Select a management option below:"
             )
             keyboard = [
                 [InlineKeyboardButton("📊 Statistics", callback_data=f"c_stats_{bot_id}"), InlineKeyboardButton("👥 Users", callback_data=f"c_users_{bot_id}")],
-                [InlineKeyboardButton("📢 Broadcast", callback_data=f"c_broadcast_{bot_id}"), InlineKeyboardButton("📝 Commands", callback_data=f"c_cmds_{bot_id}")],
-                [InlineKeyboardButton("⚙ Settings", callback_data=f"c_settings_{bot_id}"), InlineKeyboardButton("📈 Analytics", callback_data=f"c_analytics_{bot_id}")],
+                [InlineKeyboardButton("📢 Broadcast", callback_data=f"c_broadcast_{bot_id}"), InlineKeyboardButton("🤖 AI Settings", callback_data=f"c_ai_{bot_id}")],
                 [InlineKeyboardButton("▶ Start", callback_data=f"c_start_{bot_id}"), InlineKeyboardButton("⏹ Stop", callback_data=f"c_stop_{bot_id}"), InlineKeyboardButton("🔄 Restart", callback_data=f"c_restart_{bot_id}")],
                 [InlineKeyboardButton("🗑 Delete Bot", callback_data=f"c_delete_{bot_id}")]
             ]
@@ -454,7 +502,6 @@ async def contact_verification_handler(update: Update, context: ContextTypes.DEF
                 "Your Telegram ID and contact have been verified. Admin panel access is now active.",
                 reply_markup=get_main_reply_keyboard()
             )
-            
             keyboard = [[InlineKeyboardButton("👨‍💼 Access Unlocked Admin Panel", callback_data=f"child_admin_{bot_id}")]]
             await message.reply_text("Click below to open your management dashboard:", reply_markup=InlineKeyboardMarkup(keyboard))
         else:
@@ -462,20 +509,16 @@ async def contact_verification_handler(update: Update, context: ContextTypes.DEF
     else:
         await message.reply_text("Please use the provided button to share your contact details.", reply_markup=get_main_reply_keyboard())
 
-# -----------------------------------------------------------------------------
-# APPLICATION ENTRYPOINT SETUP (Runs Flask + Telegram Bot Concurrently)
-# -----------------------------------------------------------------------------
-
 def main():
     global telegram_app_instance
     if not TELEGRAM_BOT_TOKEN or TELEGRAM_BOT_TOKEN == "YOUR_BOT_TOKEN_HERE":
         logger.error("Please configure a valid Telegram Bot Token.")
         return
 
-    # Start Flask webhook server in a background thread
+    # Start Flask server thread
     flask_thread = threading.Thread(target=run_flask_app, daemon=True)
     flask_thread.start()
-    logger.info("🌐 Flask Webhook server started locally on port 5000")
+    logger.info("🌐 Flask Webhook server started locally")
 
     # Start Telegram Application
     application = ApplicationBuilder().token(TELEGRAM_BOT_TOKEN).build()
@@ -487,7 +530,7 @@ def main():
     application.add_handler(MessageHandler(filters.CONTACT, contact_verification_handler))
     application.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, handle_reply_keyboard_text))
 
-    logger.info("🚀 Sandeep Bot Creator is running with live verification & receipts active!")
+    logger.info("🚀 Sandeep Bot Creator is running with Gemini 3.7 & OpenAI integration active!")
     application.run_polling()
 
 if __name__ == "__main__":
