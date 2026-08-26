@@ -1,7 +1,5 @@
 import os
 import logging
-import threading
-import time
 import requests
 from datetime import datetime, timedelta
 from flask import Flask, request, jsonify
@@ -35,7 +33,7 @@ USERS_DB = {}          # user_id -> { "plan": str, "bots": list, "verified": boo
 BOTS_DB = {}           # bot_id -> { "owner_id": int, "status": "running"/"stopped", "admins": list, "token": str, "ai_provider": str, "prompt": str, "users_count": int, "analytics": dict }
 PENDING_BOTS = {}      # user_id -> state data
 ACTIVE_ORDERS = {}     # user_id -> { "order_id": str, "plan_key": str }
-ACTIVE_CHILD_APPS = {} # bot_id -> running Application instance
+TOKEN_TO_BOT_ID = {}   # token -> bot_id mapping for webhooks
 
 # Subscription Plans
 PLANS = {
@@ -128,80 +126,15 @@ def activate_user_subscription(user_id: int, plan_key: str):
         }
     return plan_info, expiry_str
 
-# -----------------------------------------------------------------------------
-# DYNAMIC CHILD BOT RUNNER
-# -----------------------------------------------------------------------------
-def run_child_bot_instance(bot_id: str, token: str):
-    """Initializes and runs a deployed child bot in a dedicated thread."""
+def set_child_webhook(token: str, app_url: str):
+    """Sets webhook URL for a child bot with Telegram."""
+    webhook_url = f"{app_url.rstrip('/')}/bot_webhook/{token}"
+    url = f"https://api.telegram.org/bot{token}/setWebhook?url={webhook_url}"
     try:
-        child_app = ApplicationBuilder().token(token).build()
-        ACTIVE_CHILD_APPS[bot_id] = child_app
-
-        async def child_start(update: Update, context: ContextTypes.DEFAULT_TYPE):
-            b_info = BOTS_DB.get(bot_id, {})
-            if b_info.get("status") == "stopped":
-                return
-            b_info["users_count"] = b_info.get("users_count", 0) + 1
-            await update.message.reply_text(
-                "🤖 **Welcome!**\n\nI am your custom AI bot created via Sandeep.\nAsk me anything or type /admin to open the management dashboard.",
-                parse_mode="Markdown"
-            )
-
-        async def child_admin_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
-            user_id = update.effective_user.id
-            b_info = BOTS_DB.get(bot_id, {})
-            is_admin = user_id == b_info.get("owner_id") or user_id in b_info.get("admins", [])
-
-            if not is_admin:
-                keyboard = [[InlineKeyboardButton("🔒 Verify Admin", callback_data=f"c_verify_{bot_id}")]]
-                await update.message.reply_text(
-                    "🔒 **Admin Dashboard (Locked)**\n\nMandatory Admin Verification is required.",
-                    reply_markup=InlineKeyboardMarkup(keyboard),
-                    parse_mode="Markdown"
-                )
-            else:
-                status_emoji = "🟢 Running" if b_info["status"] == "running" else "🔴 Stopped"
-                ai_display = "Sandeep AI 1" if b_info.get("ai_provider") == "gemini" else "Sandeep AI 2"
-                text = (
-                    "👨‍💼 **Admin Dashboard**\n\n"
-                    f"Status: {status_emoji}\n"
-                    f"AI Engine: **{ai_display}**\n"
-                    f"Bot ID: `{bot_id}`\n"
-                    f"Verified Admin ID: `{user_id}` ✅\n\n"
-                    "Select a management option below:"
-                )
-                keyboard = [
-                    [InlineKeyboardButton("📊 Statistics", callback_data=f"c_stats_{bot_id}"), InlineKeyboardButton("👥 Users", callback_data=f"c_users_{bot_id}")],
-                    [InlineKeyboardButton("📢 Broadcast", callback_data=f"c_broadcast_{bot_id}"), InlineKeyboardButton("📝 Commands", callback_data=f"c_commands_{bot_id}")],
-                    [InlineKeyboardButton("⚙ Settings", callback_data=f"c_settings_{bot_id}"), InlineKeyboardButton("🤖 Bot Configuration", callback_data=f"c_config_{bot_id}")],
-                    [InlineKeyboardButton("▶ Start Bot", callback_data=f"c_start_{bot_id}"), InlineKeyboardButton("⏹ Stop Bot", callback_data=f"c_stop_{bot_id}")],
-                    [InlineKeyboardButton("🔄 Restart Bot", callback_data=f"c_restart_{bot_id}"), InlineKeyboardButton("📈 Analytics", callback_data=f"c_analytics_{bot_id}")],
-                    [InlineKeyboardButton("🗑 Delete Bot", callback_data=f"c_delete_{bot_id}")]
-                ]
-                await update.message.reply_text(text, reply_markup=InlineKeyboardMarkup(keyboard), parse_mode="Markdown")
-
-        async def child_message_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
-            b_info = BOTS_DB.get(bot_id, {})
-            if b_info.get("status") == "stopped":
-                return
-            user_text = update.message.text
-            if not user_text or user_text.startswith("/"):
-                return
-            
-            provider = b_info.get("ai_provider", "gemini")
-            sys_prompt = b_info.get("prompt", "You are Sandeep, a helpful, polite, and intelligent AI assistant.")
-            
-            ai_reply = generate_ai_response(user_text, provider=provider, custom_system_prompt=sys_prompt)
-            await update.message.reply_text(ai_reply)
-
-        child_app.add_handler(CommandHandler("start", child_start))
-        child_app.add_handler(CommandHandler("admin", child_admin_cmd))
-        child_app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, child_message_handler))
-
-        logger.info(f"Child bot instance {bot_id} started polling.")
-        child_app.run_polling(drop_pending_updates=True)
+        res = requests.get(url, timeout=10)
+        logger.info(f"Child webhook setup response: {res.json()}")
     except Exception as e:
-        logger.error(f"Error running child bot {bot_id}: {e}")
+        logger.error(f"Failed to set child webhook: {e}")
 
 # -----------------------------------------------------------------------------
 # FLASK WEBHOOK SERVER
@@ -253,16 +186,90 @@ def kwikupi_webhook():
         logger.error(f"Webhook error: {e}")
         return jsonify({"status": "error"}), 500
 
+@app.route("/bot_webhook/<token>", methods=["POST"])
+def child_bot_webhook(token):
+    """Handles incoming updates for any deployed child bot."""
+    bot_id = TOKEN_TO_BOT_ID.get(token)
+    if not bot_id or bot_id not in BOTS_DB:
+        return jsonify({"status": "bot not found"}), 404
+
+    b_info = BOTS_DB[bot_id]
+    if b_info.get("status") == "stopped":
+        return jsonify({"status": "stopped"}), 200
+
+    data = request.json or {}
+    message = data.get("message")
+    if not message:
+        return jsonify({"status": "ignored"}), 200
+
+    chat_id = message["chat"]["id"]
+    user_id = message["from"]["id"]
+    text = message.get("text", "")
+
+    # Handle /start command on child bot
+    if text.startswith("/start"):
+        b_info["users_count"] = b_info.get("users_count", 0) + 1
+        send_telegram_message(token, chat_id, "🤖 **Welcome!**\n\nI am your custom AI bot created via Sandeep.\nAsk me anything or type /admin to open the management dashboard.")
+        return jsonify({"status": "ok"}), 200
+
+    # Handle /admin command on child bot
+    if text.startswith("/admin"):
+        is_admin = user_id == b_info.get("owner_id") or user_id in b_info.get("admins", [])
+        if not is_admin:
+            keyboard = [[{"text": "🔒 Verify Admin", "callback_data": f"c_verify_{bot_id}"}]]
+            send_telegram_message(token, chat_id, "🔒 **Admin Dashboard (Locked)**\n\nMandatory Admin Verification is required.", reply_markup={"inline_keyboard": keyboard})
+        else:
+            status_emoji = "🟢 Running" if b_info["status"] == "running" else "🔴 Stopped"
+            ai_display = "Sandeep AI 1" if b_info.get("ai_provider") == "gemini" else "Sandeep AI 2"
+            panel_text = (
+                "👨‍💼 **Admin Dashboard**\n\n"
+                f"Status: {status_emoji}\n"
+                f"AI Engine: **{ai_display}**\n"
+                f"Bot ID: `{bot_id}`\n"
+                f"Verified Admin ID: `{user_id}` ✅\n\n"
+                "Select a management option below:"
+            )
+            keyboard = [
+                [{"text": "📊 Statistics", "callback_data": f"c_stats_{bot_id}"}, {"text": "👥 Users", "callback_data": f"c_users_{bot_id}"}],
+                [{"text": "📢 Broadcast", "callback_data": f"c_broadcast_{bot_id}"}, {"text": "📝 Commands", "callback_data": f"c_commands_{bot_id}"}],
+                [{"text": "⚙ Settings", "callback_data": f"c_settings_{bot_id}"}, {"text": "🤖 Bot Configuration", "callback_data": f"c_config_{bot_id}"}],
+                [{"text": "▶ Start Bot", "callback_data": f"c_start_{bot_id}"}, {"text": "⏹ Stop Bot", "callback_data": f"c_stop_{bot_id}"}],
+                [{"text": "🔄 Restart Bot", "callback_data": f"c_restart_{bot_id}"}, {"text": "📈 Analytics", "callback_data": f"c_analytics_{bot_id}"}],
+                [{"text": "🗑 Delete Bot", "callback_data": f"c_delete_{bot_id}"}]
+            ]
+            send_telegram_message(token, chat_id, panel_text, reply_markup={"inline_keyboard": keyboard})
+        return jsonify({"status": "ok"}), 200
+
+    # Handle standard AI queries
+    if text and not text.startswith("/"):
+        provider = b_info.get("ai_provider", "gemini")
+        sys_prompt = b_info.get("prompt", "You are Sandeep, a helpful, polite, and intelligent AI assistant.")
+        ai_reply = generate_ai_response(text, provider=provider, custom_system_prompt=sys_prompt)
+        send_telegram_message(token, chat_id, ai_reply)
+        return jsonify({"status": "ok"}), 200
+
+    return jsonify({"status": "ok"}), 200
+
+def send_telegram_message(token, chat_id, text, reply_markup=None):
+    url = f"https://api.telegram.org/bot{token}/sendMessage"
+    payload = {"chat_id": chat_id, "text": text, "parse_mode": "Markdown"}
+    if reply_markup:
+        payload["reply_markup"] = reply_markup
+    try:
+        requests.post(url, json=payload, timeout=10)
+    except Exception as e:
+        logger.error(f"Error sending message via child bot: {e}")
+
 @app.route("/", methods=["GET"])
 def home():
-    return "Bot is running live on Render with active child instances!", 200
+    return "Sandeep Bot Creator & Child Webhook Router Live on Render!", 200
 
 def run_flask_app():
     port = int(os.environ.get("PORT", 5000))
     app.run(host="0.0.0.0", port=port, debug=False, use_reloader=False)
 
 # -----------------------------------------------------------------------------
-# TELEGRAM HANDLERS
+# TELEGRAM HANDLERS (MAIN BUILDER BOT)
 # -----------------------------------------------------------------------------
 
 async def start_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -285,7 +292,6 @@ async def handle_reply_keyboard_text(update: Update, context: ContextTypes.DEFAU
     if user_id not in USERS_DB:
         USERS_DB[user_id] = {"plan": "Free", "bots": [], "verified": False, "active": False, "expiry": "N/A"}
 
-    # Handle BotFather token input step
     if user_id in PENDING_BOTS and PENDING_BOTS[user_id].get("state") == "awaiting_token":
         token_input = text.strip()
         
@@ -318,7 +324,6 @@ async def handle_reply_keyboard_text(update: Update, context: ContextTypes.DEFAU
         )
         return
 
-    # Handle Custom Prompt Input Step
     if user_id in PENDING_BOTS and PENDING_BOTS[user_id].get("state") == "awaiting_prompt":
         custom_prompt = text.strip()
         pending_data = PENDING_BOTS[user_id]
@@ -329,13 +334,9 @@ async def handle_reply_keyboard_text(update: Update, context: ContextTypes.DEFAU
         if user_id in PENDING_BOTS:
             del PENDING_BOTS[user_id]
 
-        # Live Progress Bar Simulation
         msg = await update.message.reply_text("🔄 Initializing deployment...\n`▓▓░░░░░░░░` 20%", parse_mode="Markdown")
-        time.sleep(0.6)
         await msg.edit_text("🔄 Configuring AI Engine...\n`▓▓▓▓▓░░░░░` 50%", parse_mode="Markdown")
-        time.sleep(0.6)
-        await msg.edit_text("🔄 Registering Webhooks & Commands...\n`▓▓▓▓▓▓▓▓░░` 85%", parse_mode="Markdown")
-        time.sleep(0.6)
+        await msg.edit_text("🔄 Registering Render Webhook & Commands...\n`▓▓▓▓▓▓▓▓░░` 85%", parse_mode="Markdown")
         await msg.edit_text("✅ Deployment Complete!\n`▓▓▓▓▓▓▓▓▓▓` 100%", parse_mode="Markdown")
 
         bot_id = f"bot_{user_id}_{len(BOTS_DB)+1}"
@@ -349,10 +350,12 @@ async def handle_reply_keyboard_text(update: Update, context: ContextTypes.DEFAU
             "users_count": 0,
             "analytics": {"queries": 0}
         }
+        TOKEN_TO_BOT_ID[token_input] = bot_id
         USERS_DB[user_id]["bots"].append(bot_id)
 
-        # Launch live child bot instance thread
-        threading.Thread(target=run_child_bot_instance, args=(bot_id, token_input), daemon=True).start()
+        # Automatically register child webhook on Render app URL
+        render_url = os.environ.get("RENDER_EXTERNAL_URL", "https://your-app.onrender.com")
+        set_child_webhook(token_input, render_url)
 
         success_text = (
             f"🚀 **Child Bot Deployed Successfully!**\n\n"
@@ -364,7 +367,6 @@ async def handle_reply_keyboard_text(update: Update, context: ContextTypes.DEFAU
         await update.message.reply_text(success_text, reply_markup=InlineKeyboardMarkup(keyboard), parse_mode="Markdown")
         return
 
-    # Handle main reply buttons
     if text == "➕ Create Bot":
         user_plan = USERS_DB[user_id].get("plan", "Free")
         if user_plan == "Free":
@@ -389,10 +391,7 @@ async def handle_reply_keyboard_text(update: Update, context: ContextTypes.DEFAU
         if not user_bots:
             await update.message.reply_text("📦 **My Bots**\n\nYou haven't created any child bots yet. Tap '➕ Create Bot' to deploy one.", reply_markup=get_main_reply_keyboard(), parse_mode="Markdown")
         else:
-            keyboard = []
-            for b_id in user_bots:
-                b_uname = BOTS_DB.get(b_id, {}).get("token", "Bot")
-                keyboard.append([InlineKeyboardButton(f"Manage {b_id}", callback_data=f"child_admin_{b_id}")])
+            keyboard = [[InlineKeyboardButton(f"Manage {b_id}", callback_data=f"child_admin_{b_id}")] for b_id in user_bots]
             await update.message.reply_text(f"📦 **My Active Bots** ({len(user_bots)} deployed):", reply_markup=InlineKeyboardMarkup(keyboard), parse_mode="Markdown")
 
     elif text == "💳 Subscription Plans":
@@ -414,7 +413,7 @@ async def handle_reply_keyboard_text(update: Update, context: ContextTypes.DEFAU
             f"📊 **Platform Statistics**\n\n"
             f"• Total Registered Users: {len(USERS_DB)}\n"
             f"• Total Deployed Bots: {len(BOTS_DB)}\n"
-            "• System Status: 🟢 Online (Sandeep AI & Active Instances)"
+            "• System Status: 🟢 Online (Render Webhooks Active)"
         )
         await update.message.reply_text(text_stats, reply_markup=get_main_reply_keyboard(), parse_mode="Markdown")
 
@@ -604,6 +603,9 @@ async def process_child_admin_actions(query, update, context, user_id):
     elif data.startswith("c_delete_"):
         bot_id = data.replace("c_delete_", "")
         if bot_id in BOTS_DB:
+            token = BOTS_DB[bot_id]["token"]
+            requests.get(f"https://api.telegram.org/bot{token}/deleteWebhook")
+            del TOKEN_TO_BOT_ID[token]
             del BOTS_DB[bot_id]
         await query.message.edit_text("🗑 Child bot deleted successfully.")
 
@@ -627,7 +629,6 @@ async def contact_verification_handler(update: Update, context: ContextTypes.DEF
                 if user_id not in BOTS_DB[bot_id]["admins"]:
                     BOTS_DB[bot_id]["admins"].append(user_id)
             
-            # Auto delete contact message
             try:
                 await message.delete()
             except Exception:
@@ -652,22 +653,20 @@ def main():
         logger.error("Please configure a valid Telegram Bot Token.")
         return
 
-    # Start Flask server thread
-    flask_thread = threading.Thread(target=run_flask_app, daemon=True)
-    flask_thread.start()
-    logger.info("🌐 Flask Webhook server started locally")
-
-    # Start Telegram Application
     application = ApplicationBuilder().token(TELEGRAM_BOT_TOKEN).build()
     telegram_app_instance = application
 
-    # Register handlers
     application.add_handler(CommandHandler("start", start_command))
     application.add_handler(CallbackQueryHandler(callback_query_handler))
     application.add_handler(MessageHandler(filters.CONTACT, contact_verification_handler))
     application.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, handle_reply_keyboard_text))
 
-    logger.info("🚀 Sandeep Bot Creator is running with live instance polling & prompt generation active!")
+    # Start Flask server thread
+    flask_thread = threading.Thread(target=run_flask_app, daemon=True)
+    flask_thread.start()
+    logger.info("🌐 Flask Webhook server started live on Render")
+
+    logger.info("🚀 Sandeep Main Builder Bot running via polling!")
     application.run_polling()
 
 if __name__ == "__main__":
