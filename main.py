@@ -78,7 +78,7 @@ def verify_telegram_token(token: str) -> dict:
     return {"valid": False}
 
 def generate_ai_response(prompt: str, provider: str = "gemini") -> str:
-    """Generates content using Gemini 3.7 or OpenAI API based on user selection."""
+    """Generates content using Sandeep AI 1 or Sandeep AI 2 based on user selection."""
     if provider == "gemini" and GEMINI_API_KEY:
         try:
             url = f"https://generativelanguage.googleapis.com/v1beta/models/gemini-3.7-flash:generateContent?key={GEMINI_API_KEY}"
@@ -87,7 +87,7 @@ def generate_ai_response(prompt: str, provider: str = "gemini") -> str:
             res_data = res.json()
             return res_data["candidates"][0]["content"]["parts"][0]["text"]
         except Exception as e:
-            logger.error(f"Gemini API error: {e}")
+            logger.error(f"Sandeep AI 1 error: {e}")
             
     elif provider == "openai" and OPENAI_API_KEY:
         try:
@@ -101,9 +101,9 @@ def generate_ai_response(prompt: str, provider: str = "gemini") -> str:
             res_data = res.json()
             return res_data["choices"][0]["message"]["content"]
         except Exception as e:
-            logger.error(f"OpenAI API error: {e}")
+            logger.error(f"Sandeep AI 2 error: {e}")
             
-    return "AI generation currently unavailable or API key not configured. Using standard template."
+    return "AI generation currently unavailable or API key not configured."
 
 def activate_user_subscription(user_id: int, plan_key: str):
     """Activates user subscription and calculates expiry timestamp."""
@@ -177,7 +177,7 @@ def kwikupi_webhook():
 
 @app.route("/", methods=["GET"])
 def home():
-    return "Bot is running live on Render with Gemini 3.7 & OpenAI integration!", 200
+    return "Bot is running live on Render with Sandeep AI engines active!", 200
 
 def run_flask_app():
     port = int(os.environ.get("PORT", 5000))
@@ -193,8 +193,8 @@ async def start_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
         USERS_DB[user.id] = {"plan": "Free", "bots": [], "verified": False, "active": False, "expiry": "N/A"}
 
     welcome_text = (
-        "🚀 **Welcome to Sandeep Bot Creator**\n\n"
-        "Build professional Telegram bots powered by **Gemini 3.7 Flash** and **OpenAI** without coding.\n"
+        "🚀 **Welcome to Sandeep**\n\n"
+        "Build professional Telegram bots powered by advanced AI without coding.\n"
         "Use the buttons below to navigate your dashboard:"
     )
     if update.message:
@@ -224,9 +224,8 @@ async def handle_reply_keyboard_text(update: Update, context: ContextTypes.DEFAU
         PENDING_BOTS[user_id] = {"state": "awaiting_ai_choice", "token": token_input, "bot_name": token_check["name"]}
         
         ai_keyboard = [
-            [InlineKeyboardButton("✨ Google Gemini 3.7 Flash", callback_data="ai_choice_gemini")],
-            [InlineKeyboardButton("🤖 OpenAI GPT", callback_data="ai_choice_openai")],
-            [InlineKeyboardButton("⚡ Standard Template (No AI)", callback_data="ai_choice_none")]
+            [InlineKeyboardButton("✨ Sandeep AI 1", callback_data="ai_choice_gemini")],
+            [InlineKeyboardButton("🤖 Sandeep AI 2", callback_data="ai_choice_openai")]
         ]
         await update.message.reply_text(
             f"✅ **Token Verified Successfully!**\n\n"
@@ -244,7 +243,7 @@ async def handle_reply_keyboard_text(update: Update, context: ContextTypes.DEFAU
         if user_plan == "Free":
             text_prem = (
                 "🔒 **Mandatory Premium Subscription Required**\n\n"
-                "To build and deploy child bots using Sandeep Bot Creator, an active subscription plan is **mandatory**.\n\n"
+                "To build and deploy child bots using Sandeep, an active subscription plan is **mandatory**.\n\n"
                 "Please choose a subscription plan below:"
             )
             await update.message.reply_text(text_prem, reply_markup=InlineKeyboardMarkup(get_plans_keyboard()), parse_mode="Markdown")
@@ -285,7 +284,7 @@ async def handle_reply_keyboard_text(update: Update, context: ContextTypes.DEFAU
             f"📊 **Platform Statistics**\n\n"
             f"• Total Registered Users: {len(USERS_DB)}\n"
             f"• Total Deployed Bots: {len(BOTS_DB)}\n"
-            "• System Status: 🟢 Online (Gemini 3.7 & Webhooks Active)"
+            "• System Status: 🟢 Online (Sandeep AI & Webhooks Active)"
         )
         await update.message.reply_text(text_stats, reply_markup=get_main_reply_keyboard(), parse_mode="Markdown")
 
@@ -361,7 +360,8 @@ async def callback_query_handler(update: Update, context: ContextTypes.DEFAULT_T
         if user_id in PENDING_BOTS:
             del PENDING_BOTS[user_id]
 
-        processing_msg = await query.message.edit_text(f"🔄 Configuring bot with **{ai_provider.upper()}** engine & deploying...")
+        display_name = "Sandeep AI 1" if ai_provider == "gemini" else "Sandeep AI 2"
+        processing_msg = await query.message.edit_text(f"🔄 Configuring bot with **{display_name}** engine & deploying...")
 
         bot_id = f"bot_{user_id}_{len(BOTS_DB)+1}"
         BOTS_DB[bot_id] = {
@@ -374,9 +374,9 @@ async def callback_query_handler(update: Update, context: ContextTypes.DEFAULT_T
         USERS_DB[user_id]["bots"].append(bot_id)
 
         success_text = (
-            f"🚀 **Child Bot Deployed with {ai_provider.upper()} AI!**\n\n"
+            f"🚀 **Child Bot Deployed with {display_name}!**\n\n"
             "✅ Verified BotFather Token via getMe API\n"
-            f"✅ Configured AI Engine: **{ai_provider.upper()}**\n"
+            f"✅ Configured AI Engine: **{display_name}**\n"
             "✅ Generated Commands & Menus\n"
             "✅ Configured Contact Verification Gate\n\n"
             "Your child bot is active and ready!"
@@ -424,22 +424,24 @@ async def process_child_admin_actions(query, update, context, user_id):
                 "Mandatory Admin Verification is required before you can access management tools.\n\n"
                 "Click below to share your contact and verify your administrative rights:"
             )
-            keyboard = [[InlineKeyboardButton("🔒 Verify Admin (Share Contact)", callback_data=f"verify_admin_{bot_id}")]]
+            keyboard = [[InlineKeyboardButton("🔒 Verify Admin", callback_data=f"verify_admin_{bot_id}")]]
             await query.message.edit_text(text, reply_markup=InlineKeyboardMarkup(keyboard), parse_mode="Markdown")
         else:
             status_emoji = "🟢 Running" if bot_data["status"] == "running" else "🔴 Stopped"
-            ai_info = bot_data.get("ai_provider", "none").upper()
+            ai_display = "Sandeep AI 1" if bot_data.get("ai_provider") == "gemini" else "Sandeep AI 2"
             text = (
-                "👨‍💼 **Child Bot Admin Dashboard**\n\n"
+                "👨‍💼 **Admin Dashboard**\n\n"
                 f"Status: {status_emoji}\n"
-                f"AI Engine: **{ai_info}**\n"
+                f"AI Engine: **{ai_display}**\n"
                 f"Bot ID: `{bot_id}`\n\n"
                 "Select a management option below:"
             )
             keyboard = [
                 [InlineKeyboardButton("📊 Statistics", callback_data=f"c_stats_{bot_id}"), InlineKeyboardButton("👥 Users", callback_data=f"c_users_{bot_id}")],
-                [InlineKeyboardButton("📢 Broadcast", callback_data=f"c_broadcast_{bot_id}"), InlineKeyboardButton("🤖 AI Settings", callback_data=f"c_ai_{bot_id}")],
-                [InlineKeyboardButton("▶ Start", callback_data=f"c_start_{bot_id}"), InlineKeyboardButton("⏹ Stop", callback_data=f"c_stop_{bot_id}"), InlineKeyboardButton("🔄 Restart", callback_data=f"c_restart_{bot_id}")],
+                [InlineKeyboardButton("📢 Broadcast", callback_data=f"c_broadcast_{bot_id}"), InlineKeyboardButton("📝 Commands", callback_data=f"c_commands_{bot_id}")],
+                [InlineKeyboardButton("⚙ Settings", callback_data=f"c_settings_{bot_id}"), InlineKeyboardButton("🤖 Bot Configuration", callback_data=f"c_config_{bot_id}")],
+                [InlineKeyboardButton("▶ Start Bot", callback_data=f"c_start_{bot_id}"), InlineKeyboardButton("⏹ Stop Bot", callback_data=f"c_stop_{bot_id}")],
+                [InlineKeyboardButton("🔄 Restart Bot", callback_data=f"c_restart_{bot_id}"), InlineKeyboardButton("📈 Analytics", callback_data=f"c_analytics_{bot_id}")],
                 [InlineKeyboardButton("🗑 Delete Bot", callback_data=f"c_delete_{bot_id}")]
             ]
             await query.message.edit_text(text, reply_markup=InlineKeyboardMarkup(keyboard), parse_mode="Markdown")
@@ -530,7 +532,7 @@ def main():
     application.add_handler(MessageHandler(filters.CONTACT, contact_verification_handler))
     application.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, handle_reply_keyboard_text))
 
-    logger.info("🚀 Sandeep Bot Creator is running with Gemini 3.7 & OpenAI integration active!")
+    logger.info("🚀 Sandeep Bot Creator is running with Sandeep AI engines active!")
     application.run_polling()
 
 if __name__ == "__main__":
