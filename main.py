@@ -16,7 +16,8 @@ from telegram.ext import (
 
 # Enable logging
 logging.basicConfig(
-    format="%(asctime)s - %(name)s - %(levelname)s - %(message)s", level=logging.INFO
+    format="%(asctime)s - %(name)s - %(levelname)s - %(message)s",
+    level=logging.INFO
 )
 logger = logging.getLogger(__name__)
 
@@ -78,7 +79,7 @@ def verify_telegram_token(token: str) -> dict:
 def generate_ai_response(prompt: str, provider: str = "gemini", custom_system_prompt: str = "You are Sandeep, a helpful, polite, and intelligent AI assistant.") -> str:
     if provider == "gemini" and GEMINI_API_KEY:
         try:
-            url = f"https://generativelanguage.googleapis.com/v1beta/models/gemini-3.7-flash:generateContent?key={GEMINI_API_KEY}"
+            url = f"https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key={GEMINI_API_KEY}"
             payload = {
                 "system_instruction": {"parts": [{"text": custom_system_prompt}]},
                 "contents": [{"parts": [{"text": prompt}]}]
@@ -88,7 +89,6 @@ def generate_ai_response(prompt: str, provider: str = "gemini", custom_system_pr
             return res_data["candidates"][0]["content"]["parts"][0]["text"]
         except Exception as e:
             logger.error(f"Sandeep AI 1 error: {e}")
-            
     elif provider == "openai" and OPENAI_API_KEY:
         try:
             url = "https://api.openai.com/v1/chat/completions"
@@ -105,23 +105,21 @@ def generate_ai_response(prompt: str, provider: str = "gemini", custom_system_pr
             return res_data["choices"][0]["message"]["content"]
         except Exception as e:
             logger.error(f"Sandeep AI 2 error: {e}")
-            
     return "AI generation currently unavailable or API key not configured."
 
 def activate_user_subscription(user_id: int, plan_key: str):
     plan_info = PLANS.get(plan_key, PLANS["demo"])
     expiry_date = datetime.now() + timedelta(days=plan_info["duration_days"])
     expiry_str = expiry_date.strftime("%Y-%m-%d %H:%M:%S")
-
     if user_id in USERS_DB:
         USERS_DB[user_id]["plan"] = plan_info["name"]
         USERS_DB[user_id]["active"] = True
         USERS_DB[user_id]["expiry"] = expiry_str
     else:
         USERS_DB[user_id] = {
-            "plan": plan_info["name"], 
-            "bots": [], 
-            "verified": False, 
+            "plan": plan_info["name"],
+            "bots": [],
+            "verified": False,
             "active": True,
             "expiry": expiry_str
         }
@@ -149,7 +147,6 @@ def kwikupi_webhook():
         data = request.json or {}
         customer_id = data.get("customer_id") or data.get("notes", {}).get("customer_id")
         plan_name = data.get("notes", {}).get("plan", "Basic Plan")
-
         if customer_id:
             user_id = int(customer_id)
             matched_key = "demo"
@@ -157,19 +154,17 @@ def kwikupi_webhook():
                 if p["name"] == plan_name:
                     matched_key = k
                     break
-
             _, expiry_str = activate_user_subscription(user_id, matched_key)
-                
             if telegram_app_instance:
                 import asyncio
                 receipt_text = (
                     f"🎉 **Automatic Payment Confirmed via Webhook!**\n\n"
                     f"📦 **RECEIPT & DETAILS**\n"
-                    f"━━━━━━━━━━━━━━━━━━━\n"
+                    f"───────────────────\n"
                     f"• Plan: **{plan_name}**\n"
                     f"• Status: **Active 🟢**\n"
                     f"• Expiry Time: `{expiry_str}`\n"
-                    f"━━━━━━━━━━━━━━━━━━━\n\n"
+                    f"───────────────────\n\n"
                     "Your account has been upgraded successfully. Tap '➕ Create Bot' to deploy!"
                 )
                 asyncio.run_coroutine_threadsafe(
@@ -193,16 +188,13 @@ def child_bot_webhook(token):
     bot_id = TOKEN_TO_BOT_ID.get(token)
     if not bot_id or bot_id not in BOTS_DB:
         return jsonify({"status": "bot not found"}), 404
-
     b_info = BOTS_DB[bot_id]
     if b_info.get("status") == "stopped":
         return jsonify({"status": "stopped"}), 200
-
     data = request.json or {}
     message = data.get("message")
     if not message:
         return jsonify({"status": "ignored"}), 200
-
     chat_id = message["chat"]["id"]
     user_id = message["from"]["id"]
     text = message.get("text", "")
@@ -232,11 +224,11 @@ def child_bot_webhook(token):
             )
             keyboard = [
                 [{"text": "📊 Statistics", "callback_data": f"c_stats_{bot_id}"}, {"text": "👥 Users", "callback_data": f"c_users_{bot_id}"}],
-                [{"text": "📢 Broadcast", "callback_data": f"c_broadcast_{bot_id}"}, {"text": "📝 Commands", "callback_data": f"c_commands_{bot_id}"}],
-                [{"text": "⚙ Settings", "callback_data": f"c_settings_{bot_id}"}, {"text": "🤖 Bot Configuration", "callback_data": f"c_config_{bot_id}"}],
-                [{"text": "▶ Start Bot", "callback_data": f"c_start_{bot_id}"}, {"text": "⏹ Stop Bot", "callback_data": f"c_stop_{bot_id}"}],
+                [{"text": "📢 Broadcast", "callback_data": f"c_broadcast_{bot_id}"}, {"text": "📁 Commands", "callback_data": f"c_commands_{bot_id}"}],
+                [{"text": "⚙️ Settings", "callback_data": f"c_settings_{bot_id}"}, {"text": "🤖 Bot Configuration", "callback_data": f"c_config_{bot_id}"}],
+                [{"text": "▶️ Start Bot", "callback_data": f"c_start_{bot_id}"}, {"text": "⏸️ Stop Bot", "callback_data": f"c_stop_{bot_id}"}],
                 [{"text": "🔄 Restart Bot", "callback_data": f"c_restart_{bot_id}"}, {"text": "📈 Analytics", "callback_data": f"c_analytics_{bot_id}"}],
-                [{"text": "🗑 Delete Bot", "callback_data": f"c_delete_{bot_id}"}]
+                [{"text": "🗑️ Delete Bot", "callback_data": f"c_delete_{bot_id}"}]
             ]
             send_telegram_message(token, chat_id, panel_text, reply_markup={"inline_keyboard": keyboard})
         return jsonify({"status": "ok"}), 200
@@ -272,12 +264,10 @@ def run_flask_app():
 # -----------------------------------------------------------------------------
 # TELEGRAM HANDLERS (MAIN BUILDER BOT)
 # -----------------------------------------------------------------------------
-
 async def start_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
     user = update.effective_user
     if user.id not in USERS_DB:
         USERS_DB[user.id] = {"plan": "Free", "bots": [], "verified": False, "active": False, "expiry": "N/A"}
-
     welcome_text = (
         "🚀 **Welcome to Sandeep**\n\n"
         "Build professional Telegram bots powered by advanced AI without coding.\n"
@@ -289,13 +279,11 @@ async def start_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
 async def handle_reply_keyboard_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
     text = update.message.text
     user_id = update.effective_user.id
-
     if user_id not in USERS_DB:
         USERS_DB[user_id] = {"plan": "Free", "bots": [], "verified": False, "active": False, "expiry": "N/A"}
 
     if user_id in PENDING_BOTS and PENDING_BOTS[user_id].get("state") == "awaiting_token":
         token_input = text.strip()
-        
         token_check = verify_telegram_token(token_input)
         if not token_check["valid"]:
             await update.message.reply_text(
@@ -303,14 +291,12 @@ async def handle_reply_keyboard_text(update: Update, context: ContextTypes.DEFAU
                 reply_markup=get_main_reply_keyboard()
             )
             return
-
         PENDING_BOTS[user_id] = {
-            "state": "awaiting_ai_choice", 
-            "token": token_input, 
-            "bot_name": token_check["name"], 
+            "state": "awaiting_ai_choice",
+            "token": token_input,
+            "bot_name": token_check["name"],
             "bot_username": token_check["username"]
         }
-        
         ai_keyboard = [
             [InlineKeyboardButton("✨ Sandeep AI 1", callback_data="ai_choice_gemini")],
             [InlineKeyboardButton("🤖 Sandeep AI 2", callback_data="ai_choice_openai")]
@@ -331,14 +317,13 @@ async def handle_reply_keyboard_text(update: Update, context: ContextTypes.DEFAU
         token_input = pending_data["token"]
         ai_provider = pending_data["ai_provider"]
         bot_username = pending_data["bot_username"]
-        
         if user_id in PENDING_BOTS:
             del PENDING_BOTS[user_id]
 
-        msg = await update.message.reply_text("🔄 Initializing deployment...\n`▓▓░░░░░░░░` 20%", parse_mode="Markdown")
-        await msg.edit_text("🔄 Configuring AI Engine...\n`▓▓▓▓▓░░░░░` 50%", parse_mode="Markdown")
-        await msg.edit_text("🔄 Registering Render Webhook & Commands...\n`▓▓▓▓▓▓▓▓░░` 85%", parse_mode="Markdown")
-        await msg.edit_text("✅ Deployment Complete!\n`▓▓▓▓▓▓▓▓▓▓` 100%", parse_mode="Markdown")
+        msg = await update.message.reply_text("🔄 Initializing deployment...\n`█░░░░░░░░░` 20%", parse_mode="Markdown")
+        await msg.edit_text("🔄 Configuring AI Engine...\n`█████░░░░░` 50%", parse_mode="Markdown")
+        await msg.edit_text("🔄 Registering Render Webhook & Commands...\n`████████░░` 85%", parse_mode="Markdown")
+        await msg.edit_text("✅ Deployment Complete!\n`██████████` 100%", parse_mode="Markdown")
 
         bot_id = f"bot_{user_id}_{len(BOTS_DB)+1}"
         BOTS_DB[bot_id] = {
@@ -354,7 +339,6 @@ async def handle_reply_keyboard_text(update: Update, context: ContextTypes.DEFAU
         TOKEN_TO_BOT_ID[token_input] = bot_id
         USERS_DB[user_id]["bots"].append(bot_id)
 
-        # Automatically register child webhook on Render app URL
         render_url = os.environ.get("RENDER_EXTERNAL_URL", "https://your-app.onrender.com")
         set_child_webhook(token_input, render_url)
 
@@ -386,7 +370,6 @@ async def handle_reply_keyboard_text(update: Update, context: ContextTypes.DEFAU
                 reply_markup=get_main_reply_keyboard(),
                 parse_mode="Markdown"
             )
-
     elif text == "📦 My Bots":
         user_bots = USERS_DB.get(user_id, {}).get("bots", [])
         if not user_bots:
@@ -394,10 +377,8 @@ async def handle_reply_keyboard_text(update: Update, context: ContextTypes.DEFAU
         else:
             keyboard = [[InlineKeyboardButton(f"Manage {b_id}", callback_data=f"child_admin_{b_id}")] for b_id in user_bots]
             await update.message.reply_text(f"📦 **My Active Bots** ({len(user_bots)} deployed):", reply_markup=InlineKeyboardMarkup(keyboard), parse_mode="Markdown")
-
     elif text == "💳 Subscription Plans":
         await update.message.reply_text("💳 **Subscription Plans & Pricing**\n\nSelect a tier to subscribe via KwikUPI:", reply_markup=InlineKeyboardMarkup(get_plans_keyboard()), parse_mode="Markdown")
-
     elif text == "👤 Profile":
         u_data = USERS_DB.get(user_id, {})
         text_profile = (
@@ -408,7 +389,6 @@ async def handle_reply_keyboard_text(update: Update, context: ContextTypes.DEFAU
             f"• Active Child Bots: {len(u_data.get('bots', []))}"
         )
         await update.message.reply_text(text_profile, reply_markup=get_main_reply_keyboard(), parse_mode="Markdown")
-
     elif text == "📊 Statistics":
         text_stats = (
             f"📊 **Platform Statistics**\n\n"
@@ -417,7 +397,6 @@ async def handle_reply_keyboard_text(update: Update, context: ContextTypes.DEFAU
             "• System Status: 🟢 Online (Render Webhooks Active)"
         )
         await update.message.reply_text(text_stats, reply_markup=get_main_reply_keyboard(), parse_mode="Markdown")
-
     elif text == "📞 Support":
         await update.message.reply_text("📞 **Support & Assistance**\n\nNeed help? Contact our VIP support team at @SandeepSupportBot.", reply_markup=get_main_reply_keyboard(), parse_mode="Markdown")
 
@@ -432,7 +411,6 @@ async def callback_query_handler(update: Update, context: ContextTypes.DEFAULT_T
         plan_info = PLANS.get(plan_key, PLANS["demo"])
         order_id = f"ORD_{user_id}_{int(datetime.now().timestamp())}"
         ACTIVE_ORDERS[user_id] = {"order_id": order_id, "plan_key": plan_key}
-        
         payment_url = initiate_kwikupi_payment(user_id, plan_info)
         text = (
             f"💳 **KwikUPI Secure Checkout**\n\n"
@@ -447,28 +425,25 @@ async def callback_query_handler(update: Update, context: ContextTypes.DEFAULT_T
             [InlineKeyboardButton("✅ Payment Completed", callback_data=f"verify_payment_{order_id}")]
         ]
         await query.message.edit_text(text, reply_markup=InlineKeyboardMarkup(keyboard), parse_mode="Markdown")
-
     elif data.startswith("verify_payment_"):
         order_id = data.replace("verify_payment_", "")
         order_info = ACTIVE_ORDERS.get(user_id)
         plan_key = order_info.get("plan_key", "demo") if order_info else "demo"
         plan_info, expiry_str = activate_user_subscription(user_id, plan_key)
-        
         receipt_text = (
             f"🎉 **Payment Verified & Processed Successfully!**\n\n"
             f"📦 **OFFICIAL SUBSCRIPTION RECEIPT**\n"
-            f"━━━━━━━━━━━━━━━━━━━\n"
+            f"───────────────────\n"
             f"• Order Reference: `{order_id}`\n"
             f"• Plan Name: **{plan_info['name']}**\n"
             f"• Amount Paid: **₹{plan_info['price']}**\n"
             f"• Status: **Active 🟢**\n"
             f"• Expiry Time: `{expiry_str}`\n"
-            f"━━━━━━━━━━━━━━━━━━━\n\n"
+            f"───────────────────\n\n"
             "Your premium account is active. Tap '➕ Create Bot' below!"
         )
         keyboard = [[InlineKeyboardButton("➕ Create Bot Now", callback_data="go_create_bot")]]
         await query.message.edit_text(receipt_text, reply_markup=InlineKeyboardMarkup(keyboard), parse_mode="Markdown")
-
     elif data == "go_create_bot":
         PENDING_BOTS[user_id] = {"state": "awaiting_token"}
         await query.message.reply_text(
@@ -477,16 +452,13 @@ async def callback_query_handler(update: Update, context: ContextTypes.DEFAULT_T
             reply_markup=get_main_reply_keyboard(),
             parse_mode="Markdown"
         )
-
     elif data.startswith("ai_choice_"):
         ai_provider = data.replace("ai_choice_", "")
         pending = PENDING_BOTS.get(user_id, {})
         token_input = pending.get("token")
-        
         if not token_input:
             await query.message.edit_text("❌ Session expired. Please restart bot creation.", reply_markup=get_main_reply_keyboard())
             return
-
         PENDING_BOTS[user_id] = {
             "state": "awaiting_prompt",
             "token": token_input,
@@ -494,7 +466,6 @@ async def callback_query_handler(update: Update, context: ContextTypes.DEFAULT_T
             "bot_name": pending.get("bot_name"),
             "bot_username": pending.get("bot_username")
         }
-        
         display_name = "Sandeep AI 1" if ai_provider == "gemini" else "Sandeep AI 2"
         await query.message.edit_text(
             f"✨ **Engine Selected: {display_name}**\n\n"
@@ -502,7 +473,6 @@ async def callback_query_handler(update: Update, context: ContextTypes.DEFAULT_T
             "_Example: 'You are an expert fitness coach who gives daily workout tips.'_",
             parse_mode="Markdown"
         )
-
     elif data.startswith("child_admin_") or data.startswith("verify_admin_") or data.startswith("c_"):
         await process_child_admin_actions(query, update, context, user_id)
 
@@ -531,12 +501,10 @@ def initiate_kwikupi_payment(user_id: int, plan_info: dict) -> str:
 
 async def process_child_admin_actions(query, update, context, user_id):
     data = query.data
-
     if data.startswith("child_admin_") or data.startswith("c_admin_"):
         bot_id = data.replace("child_admin_", "").replace("c_admin_", "")
         bot_data = BOTS_DB.get(bot_id, {})
         is_verified = (user_id == bot_data.get("owner_id")) or (user_id in bot_data.get("admins", []))
-
         if not is_verified:
             text = (
                 "🔒 **Admin Dashboard (Locked)**\n\n"
@@ -561,17 +529,16 @@ async def process_child_admin_actions(query, update, context, user_id):
             )
             keyboard = [
                 [InlineKeyboardButton("📊 Statistics", callback_data=f"c_stats_{bot_id}"), InlineKeyboardButton("👥 Users", callback_data=f"c_users_{bot_id}")],
-                [InlineKeyboardButton("📢 Broadcast", callback_data=f"c_broadcast_{bot_id}"), InlineKeyboardButton("📝 Commands", callback_data=f"c_commands_{bot_id}")],
-                [InlineKeyboardButton("⚙ Settings", callback_data=f"c_settings_{bot_id}"), InlineKeyboardButton("🤖 Bot Configuration", callback_data=f"c_config_{bot_id}")],
-                [InlineKeyboardButton("▶ Start Bot", callback_data=f"c_start_{bot_id}"), InlineKeyboardButton("⏹ Stop Bot", callback_data=f"c_stop_{bot_id}")],
+                [InlineKeyboardButton("📢 Broadcast", callback_data=f"c_broadcast_{bot_id}"), InlineKeyboardButton("📁 Commands", callback_data=f"c_commands_{bot_id}")],
+                [InlineKeyboardButton("⚙️ Settings", callback_data=f"c_settings_{bot_id}"), InlineKeyboardButton("🤖 Bot Configuration", callback_data=f"c_config_{bot_id}")],
+                [InlineKeyboardButton("▶️ Start Bot", callback_data=f"c_start_{bot_id}"), InlineKeyboardButton("⏸️ Stop Bot", callback_data=f"c_stop_{bot_id}")],
                 [InlineKeyboardButton("🔄 Restart Bot", callback_data=f"c_restart_{bot_id}"), InlineKeyboardButton("📈 Analytics", callback_data=f"c_analytics_{bot_id}")],
-                [InlineKeyboardButton("🗑 Delete Bot", callback_data=f"c_delete_{bot_id}")]
+                [InlineKeyboardButton("🗑️ Delete Bot", callback_data=f"c_delete_{bot_id}")]
             ]
             if query.message.text:
                 await query.message.edit_text(text, reply_markup=InlineKeyboardMarkup(keyboard), parse_mode="Markdown")
             else:
                 await query.message.reply_text(text, reply_markup=InlineKeyboardMarkup(keyboard), parse_mode="Markdown")
-
     elif data.startswith("verify_admin_") or data.startswith("c_verify_"):
         bot_id = data.replace("verify_admin_", "").replace("c_verify_", "")
         contact_button = KeyboardButton("📱 Share Contact to Verify", request_contact=True)
@@ -582,12 +549,10 @@ async def process_child_admin_actions(query, update, context, user_id):
             "Please tap the button below to share your Telegram contact for ownership verification.",
             reply_markup=reply_markup
         )
-
     elif data.startswith("c_start_") or data.startswith("c_stop_") or data.startswith("c_restart_"):
         parts = data.split("_")
         action = parts[1]
         bot_id = parts[2]
-        
         if action == "start":
             BOTS_DB[bot_id]["status"] = "running"
             msg = "🟢 Child bot started successfully."
@@ -596,11 +561,9 @@ async def process_child_admin_actions(query, update, context, user_id):
             msg = "🔴 Child bot stopped."
         else:
             msg = "🔄 Child bot restarted successfully."
-            
         await query.answer(msg, show_alert=True)
         query.data = f"child_admin_{bot_id}"
         await process_child_admin_actions(query, update, context, user_id)
-
     elif data.startswith("c_delete_"):
         bot_id = data.replace("c_delete_", "")
         if bot_id in BOTS_DB:
@@ -608,14 +571,13 @@ async def process_child_admin_actions(query, update, context, user_id):
             requests.get(f"https://api.telegram.org/bot{token}/deleteWebhook")
             del TOKEN_TO_BOT_ID[token]
             del BOTS_DB[bot_id]
-        await query.message.edit_text("🗑 Child bot deleted successfully.")
-
+            await query.message.edit_text("🗑️ Child bot deleted successfully.")
     elif data.startswith("c_"):
         parts = data.split("_")
         if len(parts) >= 3:
             bot_id = parts[-1]
             action_name = parts[1]
-            text = f"⚙ **Child Bot {action_name.capitalize()} Manager**\n\nConfigure or view logs for this section seamlessly."
+            text = f"⚙️ **Child Bot {action_name.capitalize()} Manager**\n\nConfigure or view logs for this section seamlessly."
             keyboard = [[InlineKeyboardButton("« Back to Admin Panel", callback_data=f"child_admin_{bot_id}")]]
             await query.message.edit_text(text, reply_markup=InlineKeyboardMarkup(keyboard), parse_mode="Markdown")
 
@@ -623,26 +585,23 @@ async def contact_verification_handler(update: Update, context: ContextTypes.DEF
     message = update.message
     user_id = message.from_user.id
     bot_id = context.user_data.get("verifying_bot_id")
-
     if message.contact and bot_id:
         if message.contact.user_id == user_id:
             if bot_id in BOTS_DB:
                 if user_id not in BOTS_DB[bot_id]["admins"]:
                     BOTS_DB[bot_id]["admins"].append(user_id)
-            
-            try:
-                await message.delete()
-            except Exception:
-                pass
-            
-            await message.reply_text(
-                f"✅ **Verification Successful!**\n\n"
-                f"Verified User ID: `{user_id}`\n"
-                "Your administrative rights are now saved permanently. You will not be asked again.",
-                reply_markup=get_main_reply_keyboard()
-            )
-            keyboard = [[InlineKeyboardButton("👨‍💼 Access Unlocked Admin Panel", callback_data=f"child_admin_{bot_id}")]]
-            await message.reply_text("Click below to open your management dashboard:", reply_markup=InlineKeyboardMarkup(keyboard))
+                try:
+                    await message.delete()
+                except Exception:
+                    pass
+                await message.reply_text(
+                    f"✅ **Verification Successful!**\n\n"
+                    f"Verified User ID: `{user_id}`\n"
+                    "Your administrative rights are now saved permanently. You will not be asked again.",
+                    reply_markup=get_main_reply_keyboard()
+                )
+                keyboard = [[InlineKeyboardButton("👨‍💼 Access Unlocked Admin Panel", callback_data=f"child_admin_{bot_id}")]]
+                await message.reply_text("Click below to open your management dashboard:", reply_markup=InlineKeyboardMarkup(keyboard))
         else:
             await message.reply_text("❌ Contact verification failed. Please share your own active account contact.", reply_markup=get_main_reply_keyboard())
     else:
@@ -665,10 +624,13 @@ def main():
     # Start Flask server thread
     flask_thread = threading.Thread(target=run_flask_app, daemon=True)
     flask_thread.start()
-    logger.info("🌐 Flask Webhook server started live on Render")
 
+    logger.info("🌍 Flask Webhook server started live on Render")
     logger.info("🚀 Sandeep Main Builder Bot running via polling!")
-    application.run_polling()
+    
+    # Run polling safely without attempting system signal registration on child threads
+    application.run_polling(stop_signals=None)
 
 if __name__ == "__main__":
     main()
+
